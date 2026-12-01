@@ -1,0 +1,49 @@
+name: Verify and package Jira releases
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  verify-and-package:
+    runs-on: self-hosted
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check prerequisites
+        run: |
+          python3 --version
+          java -version
+          unzip -v | head -n 1
+          gh --version
+      - name: Verify source JAR checksums
+        run: sha256sum --check SOURCE-SHA256SUMS
+      - name: Test packaging helper
+        run: python3 -m unittest discover -s tests -v
+      - name: Build branded Jira 9 and Jira 10 packages
+        run: |
+          mkdir -p release-assets
+          python3 scripts/brand-jar.py com.sapling.elevator-3.11.5.jar release-assets/selenoor-elevator-jira9.jar
+          python3 scripts/brand-jar.py com.sapling.elevator-4.0.0.jar release-assets/selenoor-elevator-jira10.jar
+      - name: Transform Jira 10 package for Jira 11
+        run: ./jakartify.sh release-assets/selenoor-elevator-jira10.jar release-assets/selenoor-elevator-jira11.jar
+      - name: Verify release matrix and generate checksums
+        run: |
+          python3 scripts/verify-release.py release-assets
+          sha256sum release-assets/*.jar > release-assets/SHA256SUMS
+      - name: Upload verified artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: selenoor-elevator-jira-release
+          path: release-assets/*
+          if-no-files-found: error
+      - name: Publish GitHub Release for version tags
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create --verify-tag "$GITHUB_REF_NAME" release-assets/* --title "Selenoor Elevator $GITHUB_REF_NAME" --notes-file RELEASE_NOTES.md
